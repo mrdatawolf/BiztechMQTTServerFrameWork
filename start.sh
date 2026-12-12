@@ -5,8 +5,8 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Node version check
 NODE_MAJOR=$(node -e "process.stdout.write(process.version.slice(1).split('.')[0])")
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  echo "[START] ERROR: Node.js >= 20 required (found $(node --version))"
+if [ "$NODE_MAJOR" -lt 26 ]; then
+  echo "[START] ERROR: Node.js >= 26 required (found $(node --version))"
   exit 1
 fi
 

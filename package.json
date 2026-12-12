@@ -5,20 +5,20 @@
   "main": "src/index.js",
   "license": "MIT",
   "engines": {
-    "node": ">=20",
-    "pnpm": ">=9"
+    "node": ">=26",
+    "pnpm": ">=12"
   },
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js"
   },
-"dependencies": {
-    "@electric-sql/pglite": "^0.5.1",
-    "better-sqlite3": "^12.10.0",
-    "dotenv": "^17.4.2",
-    "mqtt": "^5.15.1",
-    "node-cron": "^4.2.1",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.5.17",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
+    "mqtt": "^5.17.0",
+    "node-cron": "^4.6.0",
     "ping": "^1.0.0",
-    "uuid": "^14.0.0"
+    "uuid": "^14.0.3"
   }
 }

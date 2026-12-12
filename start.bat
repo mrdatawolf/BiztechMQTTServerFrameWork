@@ -7,11 +7,11 @@ cd /d "%~dp0"
 for /f "tokens=1 delims=." %%v in ('node --version 2^>nul') do set NODE_MAJOR=%%v
 set NODE_MAJOR=%NODE_MAJOR:~1%
 if "%NODE_MAJOR%"=="" (
-  echo [START] ERROR: node not found. Install Node.js ^>= 20 from https://nodejs.org
+  echo [START] ERROR: node not found. Install Node.js ^>= 26 from https://nodejs.org
   exit /b 1
 )
-if %NODE_MAJOR% LSS 20 (
-  echo [START] ERROR: Node.js ^>= 20 required ^(found v%NODE_MAJOR%^)
+if %NODE_MAJOR% LSS 26 (
+  echo [START] ERROR: Node.js ^>= 26 required ^(found v%NODE_MAJOR%^)
   exit /b 1
 )
 
