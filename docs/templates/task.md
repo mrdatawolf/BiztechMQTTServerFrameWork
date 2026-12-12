@@ -42,6 +42,3 @@ Not started.
 
 Not reviewed.
 
-## Human acceptance
-
-Pending.
