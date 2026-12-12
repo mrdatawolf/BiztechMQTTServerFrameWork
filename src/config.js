@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 require('dotenv').config();
+const { normalizeHub } = require('./hub/config');
 
 function ensureUUIDs() {
   const envPath = path.resolve(process.cwd(), '.env');
@@ -38,13 +39,17 @@ function loadConfig() {
     throw new Error('checks.json not found — copy checks.example.json to checks.json and configure it');
   }
 
-  const { checks, connectionTests = [] } = JSON.parse(fs.readFileSync(checksPath, 'utf8'));
-  if (!Array.isArray(checks) || checks.length === 0) {
-    throw new Error('checks.json must contain a non-empty "checks" array');
+  const { checks = [], connectionTests = [], hub: rawHub } = JSON.parse(fs.readFileSync(checksPath, 'utf8'));
+  if (!Array.isArray(checks)) {
+    throw new Error('checks.json "checks" must be an array');
   }
   if (!Array.isArray(connectionTests)) {
     throw new Error('checks.json "connectionTests" must be an array');
   }
+  if (checks.length === 0 && connectionTests.length === 0 && rawHub === undefined) {
+    throw new Error('checks.json must configure at least one of: a non-empty "checks" array, a non-empty "connectionTests" array, or a "hub" section');
+  }
+  const hub = rawHub === undefined ? null : normalizeHub(rawHub);
 
   const seenIds = new Set();
   const validateCheck = (check) => {
@@ -78,6 +83,7 @@ function loadConfig() {
     historyDbPath: process.env.HISTORY_DB_PATH || 'data/history.db',
     connectionTests,
     checks,
+    hub,
   };
 }
 

@@ -70,5 +70,63 @@
         "count": 4
       }
     }
-  ]
+  ],
+  "hub": {
+    "refreshMinutes": 1,
+    "baseline": {
+      "targets": [
+        {
+          "id": "cloudflare",
+          "type": "icmp",
+          "host": "1.1.1.1"
+        },
+        {
+          "id": "google",
+          "type": "icmp",
+          "host": "8.8.8.8"
+        }
+      ]
+    },
+    "spokes": [
+      {
+        "id": "eureka",
+        "label": "Eureka",
+        "gateway": {
+          "type": "icmp",
+          "host": "10.20.0.1",
+          "path": "vpn"
+        },
+        "targets": [
+          {
+            "id": "app",
+            "label": "App server",
+            "type": "tcp",
+            "host": "10.20.0.10",
+            "port": 443,
+            "path": "vpn"
+          },
+          {
+            "id": "fileserver",
+            "label": "File server",
+            "type": "icmp",
+            "host": "10.20.0.20",
+            "path": "vpn"
+          }
+        ]
+      },
+      {
+        "id": "branch_isp",
+        "label": "Branch office (direct)",
+        "targets": [
+          {
+            "id": "wan",
+            "label": "Branch WAN IP",
+            "type": "icmp",
+            "host": "203.0.113.10",
+            "path": "direct"
+          }
+        ]
+      }
+    ]
+  }
 }

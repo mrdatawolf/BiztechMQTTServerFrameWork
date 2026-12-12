@@ -1,7 +1,7 @@
 # TASK-002: Hub/spoke reachability and latency monitoring
 
 Owner role: Implementer
-Assigned agent:
+Assigned agent: Claude (Opus 5.5, main session)
 Proposed by: Claude (planning session with the human)
 Proposed date: 2026-12-11
 Approved by: Patrick
@@ -202,7 +202,157 @@ None.
 
 ## Implementation handoff
 
-Not started.
+Task: TASK-002
+Implementer: Claude (Opus 5.5, main session). Codex was requested first but its
+command-line tool is not installed on this machine, so the human reassigned the work.
+Date: 2026-12-11
+Branch: `feature/hub-spoke-monitoring` (uncommitted)
+
+### Changes made
+
+- `src/hub/config.js` (new): validates and normalizes the `hub` section
+  according to CONTRACT-002. It applies the defaults (`refreshMinutes` 1;
+  the `cloudflare`/`google` baseline; `count` 4; `timeout` 5000;
+  `label` = `id`; baseline `path` = `direct`). It fails on the first
+  violation, giving the field path and the rule. It logs the warning for a
+  spoke with VPN targets and no gateway.
+- `src/hub/runner.js` (new): runs one tick at startup and then one every
+  `refreshMinutes` on the minute boundary. All probes run at the same time.
+  Results are recorded and published only after the whole tick finishes,
+  with the baseline snapshot and gateway snapshot attached. A tick that is
+  still running causes the next one to be skipped. History is recorded under
+  the `hub:…` keys, with `connectionStats` computed for each key.
+- `src/checks/ping.js`: adds `icmpProbe` and `tcpProbe`. These return
+  min/max/average/standard deviation as numbers or `null`, rounded to 3
+  decimal places. The existing `icmp`/`tcp` checks are unchanged.
+- `src/config.js`: `checks` is now optional when `connectionTests` or `hub`
+  is present, and the `hub` section is parsed into `config.hub`.
+- `src/publisher.js`: adds the hub result topics, and registers the last
+  will (only when a hub is configured). It publishes retained `online` on
+  every connect and refreshes the will's `connectedAt` before each
+  reconnect.
+- `src/heartbeat.js`: adds the `hub` inventory field when a hub is
+  configured. `serverStarted` now comes from one process-wide value shared
+  with the status payload.
+- `src/index.js`: wires in the hub runner, skips the checks scheduler when
+  there are no checks, and adds the hub to the startup summary.
+- `checks.example.json`: adds a `hub` example (a VPN spoke with a gateway
+  and a direct spoke). The existing content is unchanged.
+
+### Validation performed
+
+Run against the local mosquitto broker (port 1883) and a private throwaway
+mosquitto (port 18830), from a temporary folder outside the repo. The real
+`.env` and `checks.json` were not touched. Node v24.16.0 was used (see
+Risks).
+
+- **Hub-only config with two spokes and the default baseline:** spoke A had
+  an ICMP gateway, an open TCP target and a closed TCP target. Spoke B was
+  direct, with no gateway, a TEST-NET ICMP target and an unresolvable host.
+  All 7 topics matched CONTRACT-002, and every payload field was checked by
+  hand.
+- **Results:**
+  - The baseline sent 4 pings and reported real min/max/average/jitter
+    (for example 18.085/21.824/19.508/1.419 ms).
+  - The closed TCP port and the TEST-NET host gave `available:false`, null
+    latency and `packetLoss:100`.
+  - The unresolvable host gave `packetLoss:null` and
+    `error:"ping: no-such-host.invalid: Name or service not known"`.
+  - Spoke B's targets had `gateway:null`.
+- **Minute-boundary tick:** all 7 results had
+  `tickAt:"2026-12-12T00:09:00.000Z"`. No ticks were skipped. The stats
+  carried over across restarts (`consecutiveSuccesses:3`).
+- **All baseline targets unreachable** (ICMP 192.0.2.1 and TCP 192.0.2.2):
+  the spoke result was still published, with
+  `baseline:{available:false,respondedTargets:0,totalTargets:2}`.
+- **Last will:**
+  - `kill -9` on the hub left a retained `offline` status, and a restart
+    published `online`.
+  - After a broker restart, the hub reconnected and published `online` with
+    a new `connectedAt`.
+  - A later `kill -9` gave `offline` with that new `connectedAt`, which
+    shows the will is refreshed on reconnect.
+- **Invalid config:** 28 cases, covering every rule in the input table plus
+  "no sections" and "hub not an object". All exited non-zero before
+  connecting, with messages like
+  `hub.spokes[0].targets[0].port: required for tcp; whole number 1-65535`.
+- **Warning:** a VPN spoke with no gateway printed the exact warning from the
+  contract and kept running.
+- **No-hub regression:** the same config, with `tcp`, `icmp` and
+  `file_mtime` checks and one `connectionTest`, was run on `main` and on
+  this branch. The topics and payload field sets were identical, and no
+  hub output appeared.
+- **History:** SQLite rows were written under `hub:baseline:<id>`,
+  `hub:<spoke>:gateway` and `hub:<spoke>:target:<id>`.
+- **Cleanup:** the test's retained messages were cleared from the local
+  broker afterwards.
+
+### Acceptance criteria evidence
+
+- [x] Hub-only `checks.json` starts and runs. Verified (no `checks` key).
+- [x] Invalid hub config fails at startup with a clear message. Verified
+      (28 cases).
+- [x] Each target produces one recorded and retained published result per
+      tick. Verified on the topics and in SQLite.
+- [x] ICMP reports min/max/average/standard deviation and packet loss;
+      unreachable targets publish cleanly. Verified.
+- [x] Each spoke result has that tick's baseline snapshot, which is up when
+      at least one baseline target responds. Verified, both up and all-down.
+- [x] Each server result on a spoke with a gateway has the gateway
+      snapshot; a VPN spoke without a gateway gives a warning, not an
+      error. Verified.
+- [x] Last will on an unclean drop, and online again after reconnect.
+      Verified (`kill -9`, broker restart).
+- [x] No warning or error limit anywhere. Verified by code reading; no
+      limit fields exist in the config schema or the payloads.
+- [x] Nothing under `connections/` from the hub; existing checks and
+      connection tests are unchanged. Verified by the regression run.
+- [x] Heartbeat has the hub inventory; existing fields are unchanged.
+      Verified.
+
+### Assumptions and deviations
+
+- **ICMP count fix (hub probes only):** the `ping` library ignores the
+  `count` option and uses `min_reply` to set `ping -c`. The hub's
+  `icmpProbe` passes `min_reply`, so it really sends `count` pings. The
+  existing `icmp` check still passes `count`, so it sends one ping no matter
+  what `count` is set to. That is a **pre-existing bug on `main`** and was
+  left unchanged, because the contract requires existing checks to stay
+  unchanged.
+- **Ping errors:** system ping writes failures to stderr and the library
+  reports `alive:false` without raising an error. The hub probe treats
+  output lines matching "not permitted", "permission denied", or a failure
+  to resolve the hostname as errors (`error` set, `packetLoss:null`) rather
+  than plain unreachability. This goes slightly beyond the contract's "probe
+  throws" row, and covers DNS failures as well.
+- **`connectedAt` meaning:** it is the time the connection attempt started,
+  a few ms before the broker accepts it. The online status and the will for
+  the same connection always carry the same value.
+- **Clean shutdown:** the framework has no shutdown handler. Any exit
+  (Ctrl-C, SIGTERM, a fatal error) closes the socket without an MQTT
+  DISCONNECT, so the broker always publishes the will. That satisfies "never
+  suppresses the last will" without adding a handler.
+- **Startup tick `tickAt`:** for the tick at startup, this is the actual
+  start time. Scheduled ticks use the minute boundary (`:00.000`).
+- **Baseline snapshot `checkedAt`:** the earliest `checkedAt` among the
+  baseline results in that tick.
+- `.env.example`: unchanged. The hub adds no environment settings.
+  `docs/ARCHITECTURE.md` is to be updated after acceptance, as the task
+  says.
+
+### Unresolved risks
+
+- **Node version:** `better-sqlite3` in `node_modules` is built for Node 24
+  (ABI 137). The default `node` here is v26, so the framework, including
+  `main`, fails to start with it until it is rebuilt or run on Node 24. This
+  is not caused by this change.
+- **ICMP not permitted:** not reproduced, because this host allows ICMP
+  without root. The error path is the same one verified with an
+  unresolvable host.
+- **History growth:** unchanged from the task's risk; pruning is out of
+  scope.
+- **Heartbeat consumers:** `MQTTPingTrackerAPI` was not tested against the
+  new `hub` heartbeat field. Hub heartbeats are only sent by hub instances.
 
 ## Review
 

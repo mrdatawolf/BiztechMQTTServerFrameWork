@@ -80,4 +80,46 @@ async function icmp(check) {
   return { type: 'icmp', id, label, host, available, latencyMs, packetLoss, lastReceived: available ? checkedAt : null, error, checkedAt };
 }
 
-module.exports = { tcp, icmp };
+// ─── Detailed probes (used by the hub) ───────────────────────────────────────
+// Unlike tcp()/icmp() above, these keep min/max/avg/stddev and never return
+// latency as strings: unknown values are null, rounded to 3 decimals.
+
+const round3 = (v) => Math.round(v * 1000) / 1000;
+const toNum = (v) => {
+  const n = typeof v === 'number' ? v : parseFloat(v);
+  return Number.isFinite(n) ? round3(n) : null;
+};
+
+// System ping reports these on stderr without failing the probe, so the
+// library returns alive=false. Surface them as errors instead of "unreachable".
+const PING_ERROR_RE = /not permitted|permission denied|unknown host|not known|name resolution|cannot resolve/i;
+
+async function icmpProbe(host, count = 4) {
+  const pingLib = require('ping');
+  // The ping library ignores "count"; "min_reply" is what becomes `ping -c N`.
+  const res = await pingLib.promise.probe(host, { min_reply: count, timeout: 5 });
+  if (!res.alive) {
+    const errLine = String(res.output || '').split('\n').find((l) => PING_ERROR_RE.test(l));
+    if (errLine) {
+      return { available: false, latencyMinMs: null, latencyMaxMs: null, latencyAvgMs: null, latencyStdDevMs: null, packetLoss: null, error: errLine.trim() };
+    }
+    return { available: false, latencyMinMs: null, latencyMaxMs: null, latencyAvgMs: null, latencyStdDevMs: null, packetLoss: toNum(res.packetLoss) ?? 100, error: null };
+  }
+  return {
+    available: true,
+    latencyMinMs: toNum(res.min),
+    latencyMaxMs: toNum(res.max),
+    latencyAvgMs: toNum(res.avg),
+    latencyStdDevMs: toNum(res.stddev),
+    packetLoss: toNum(res.packetLoss),
+    error: null,
+  };
+}
+
+async function tcpProbe(host, port, timeout = 5000) {
+  const r = await tcpPing(host, port, timeout);
+  const ms = r.available ? round3(r.latencyMs) : null;
+  return { available: r.available, latencyMinMs: ms, latencyMaxMs: ms, latencyAvgMs: ms, latencyStdDevMs: null, packetLoss: r.packetLoss, error: null };
+}
+
+module.exports = { tcp, icmp, icmpProbe, tcpProbe };

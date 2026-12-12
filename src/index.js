@@ -5,9 +5,11 @@ const { createHeartbeat } = require('./heartbeat');
 const { createScheduler } = require('./scheduler');
 const { runCheck } = require('./checks');
 const { computeStats } = require('./connectionStats');
+const { createHubRunner } = require('./hub/runner');
 
 async function main() {
   const config = loadConfig();
+  config.serverStarted = new Date().toISOString();
   const store = createStore(config.historyDbPath);
   const publisher = createPublisher(config);
 
@@ -43,9 +45,15 @@ async function main() {
     console.log(`[CHECK] ${check.id}: ${JSON.stringify(payload)}`);
   }
 
-  createScheduler(config.checks, (check) => processCheck(check, false)).start();
+  if (config.checks.length) {
+    createScheduler(config.checks, (check) => processCheck(check, false)).start();
+  }
   if (config.connectionTests.length) {
     createScheduler(config.connectionTests, (check) => processCheck(check, true)).start();
+  }
+
+  if (config.hub) {
+    createHubRunner({ config, store, publisher }).start();
   }
 
   console.log('─'.repeat(60));
@@ -53,9 +61,18 @@ async function main() {
   console.log(`  Project : ${config.projectId}`);
   console.log(`  System  : ${config.systemId}`);
   console.log(`  Broker  : mqtt://${config.mqtt.host}:${config.mqtt.port}`);
-  console.log(`  Checks  : ${config.checks.map(c => c.id).join(', ')}`);
+  console.log(`  Checks  : ${config.checks.map(c => c.id).join(', ') || '(none)'}`);
   if (config.connectionTests.length) {
     console.log(`  Connections : ${config.connectionTests.map(c => `${c.id} -> ${c.subjectId}`).join(', ')}`);
+  }
+  if (config.hub) {
+    const fmt = (p) => `${p.type} ${p.host}${p.type === 'tcp' ? `:${p.port}` : ''}`;
+    console.log(`  Hub baseline : ${config.hub.baseline.map(t => `${t.id} (${fmt(t)})`).join(', ')}`);
+    for (const s of config.hub.spokes) {
+      console.log(`  Spoke ${s.id} (${s.label})`);
+      console.log(`    gateway : ${s.gateway ? `${fmt(s.gateway)} [${s.gateway.path}]` : '(no gateway)'}`);
+      for (const t of s.targets) console.log(`    target  : ${t.id} ${fmt(t)} [${t.path}]`);
+    }
   }
   console.log('─'.repeat(60));
 }
