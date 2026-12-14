@@ -58,7 +58,18 @@ function createHubRunner({ config, store, publisher }) {
     };
   }
 
+  // Each result is recorded and published on its own, so a failure on one
+  // (e.g. a SQLite write error) cannot drop the rest of the tick.
   function emit(result, extra) {
+    try {
+      emitOne(result, extra);
+    } catch (err) {
+      const where = result.role === 'baseline' ? `baseline/${result.targetId}` : `${result.spokeId}/${result.targetId}`;
+      console.error(`[HUB] ${where}: failed to record/publish: ${err.message || err}`);
+    }
+  }
+
+  function emitOne(result, extra) {
     const key = storeKey(result.role, result.spokeId, result.targetId);
     // The store keys rows by its first argument and reads type/checkedAt from
     // the payload; record the published fields (minus derived stats).

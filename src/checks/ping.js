@@ -13,13 +13,15 @@ function tcpPing(host, port, timeout = 5000) {
       resolve({ available: true, latencyMs, packetLoss: 0 });
     });
 
-    const fail = () => {
+    // err is passed through for callers that want it (the hub's tcpProbe);
+    // the existing tcp check only reads available/latencyMs/packetLoss.
+    const fail = (err) => {
       socket.destroy();
-      resolve({ available: false, latencyMs: null, packetLoss: 100 });
+      resolve({ available: false, latencyMs: null, packetLoss: 100, err: err || null });
     };
 
     socket.on('error', fail);
-    socket.on('timeout', fail);
+    socket.on('timeout', () => fail(null));
   });
 }
 
@@ -116,8 +118,15 @@ async function icmpProbe(host, count = 4) {
   };
 }
 
+// DNS failures are configuration/resolution errors, not unreachability;
+// report them the same way icmpProbe does (CONTRACT-002 failure table).
+const DNS_ERROR_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME', 'EAI_NODATA']);
+
 async function tcpProbe(host, port, timeout = 5000) {
   const r = await tcpPing(host, port, timeout);
+  if (!r.available && r.err && DNS_ERROR_CODES.has(r.err.code)) {
+    return { available: false, latencyMinMs: null, latencyMaxMs: null, latencyAvgMs: null, latencyStdDevMs: null, packetLoss: null, error: r.err.message };
+  }
   const ms = r.available ? round3(r.latencyMs) : null;
   return { available: r.available, latencyMinMs: ms, latencyMaxMs: ms, latencyAvgMs: ms, latencyStdDevMs: null, packetLoss: r.packetLoss, error: null };
 }

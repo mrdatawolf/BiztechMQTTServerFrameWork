@@ -73,8 +73,9 @@ function uniqueIds(items, field) {
 function normalizeHub(raw) {
   if (!isObj(raw)) fail('hub', 'must be an object');
 
-  if (raw.refreshMinutes !== undefined && !(Number.isInteger(raw.refreshMinutes) && raw.refreshMinutes >= 1)) {
-    fail('hub.refreshMinutes', 'whole number >= 1');
+  // Capped at 59: the cron form "*/N * * * *" only fires on the hour for N >= 60.
+  if (raw.refreshMinutes !== undefined && !isInt(raw.refreshMinutes, 1, 59)) {
+    fail('hub.refreshMinutes', 'whole number 1-59');
   }
   const refreshMinutes = raw.refreshMinutes ?? 1;
 

@@ -354,7 +354,243 @@ Risks).
 - **Heartbeat consumers:** `MQTTPingTrackerAPI` was not tested against the
   new `hub` heartbeat field. Hub heartbeats are only sent by hub instances.
 
+### Rework after review (2026-12-11)
+
+The human requested changes after the first review: fix m2, m3 and m4, and
+open follow-up tasks for r1 to r4.
+
+- **m2 (fixed):** `src/hub/runner.js`. Each result is now recorded and
+  published inside its own try/catch, so one failure (for example a SQLite
+  write error) is logged and does not drop the rest of the tick.
+  Verified with a stubbed store that throws for one of three targets. The
+  other two targets and the baseline were still recorded and published.
+- **m3 (fixed; contract amended):** `src/hub/config.js`. `hub.refreshMinutes`
+  must now be from 1 to 59, because `*/N` cron only fires on the hour for N
+  of 60 or more. Verified: 0, 60 and 90 are rejected; 1 and 59 are
+  accepted. The CONTRACT-002 input table row is amended and marked.
+- **m4 (fixed; contract amended):** `src/checks/ping.js`. `tcpProbe` now
+  reports DNS failures (`ENOTFOUND`, `EAI_*`) as `error` with
+  `packetLoss:null`, matching `icmpProbe`. A closed port is still plain
+  unreachable (`packetLoss:100`, `error:null`). The internal `tcpPing`
+  helper now also returns the socket error. The existing `tcp` check does
+  not read it, so its output is unchanged; verified with an unresolvable
+  host. A "Hostname cannot be resolved" row was added to the CONTRACT-002
+  failure table and marked.
+- **m1:** accepted as is by the human (heartbeat `serverStarted` is now
+  taken before connecting).
+- **r1 to r4:** opened as proposed tasks TASK-003 to TASK-006.
+- **Node version risk above: resolved.** The project moved to Node 26 with
+  rebuilt dependencies in commit 8af55c4.
+
 ## Review
 
-Not reviewed.
+Task: TASK-002
+Reviewer: QualityAssurance (Claude Opus 5.5, independent review session)
+Date: 2026-12-12
+Outcome: Pass. No blocking or major findings. The minor findings and
+recommendations below are for the human to consider; none prevents
+acceptance.
+
+### Contract and acceptance review
+
+Commit d022d3a was reviewed against CONTRACT-002 and ADR-002, field by field.
+
+- **Config (`src/hub/config.js`):** every rule in the input table is enforced.
+  The defaults are applied: `refreshMinutes` 1, the cloudflare/google
+  baseline, `count` 4, `timeout` 5000, target `label` = `id`, and baseline
+  `path` = `direct`. Errors name the field path and the rule. IDs are
+  restricted to `^[A-Za-z0-9_-]+$`, so topic injection through IDs is not
+  possible. The VPN-without-gateway warning text matches the contract
+  exactly.
+- **Config relaxation (`src/config.js`):** a valid config needs at least one
+  of `checks`, `connectionTests` or `hub`. A missing `checks` key is allowed.
+- **Runner (`src/hub/runner.js`):**
+  - Ticks run on startup and on the minute boundary.
+  - All probes run concurrently, and results are emitted only after every
+    probe finishes.
+  - If a tick is still running, the next one is skipped with the contract's
+    log text.
+  - Each probe has its own try/catch, so one failing probe cannot break the
+    tick.
+  - The baseline snapshot is `{available, respondedTargets, totalTargets,
+    checkedAt}`. The gateway snapshot is `{available, latencyAvgMs,
+    checkedAt}`, or `null` when the spoke has no gateway.
+  - `baseline` is omitted from baseline results, and `gateway` appears only
+    on target results.
+  - Store keys match the contract.
+- **Payloads:** all contract fields are present, with no extra fields:
+  - `latencyMs` equals `latencyAvgMs`.
+  - For tcp, `latencyStdDevMs` is `null` and `probesSent` is 1. For icmp,
+    `probesSent` equals `count`.
+  - `port` appears only for tcp.
+  - For baseline results, `spokeId` and `spokeLabel` are omitted.
+  - For gateway results, `targetId` and `targetLabel` are `"gateway"`.
+  - `lastReceived` follows the existing rule.
+  - Latency values are numbers rounded to 3 decimals, or `null`, never
+    strings.
+- **Topics:** all hub topics are under `<p>/<s>/hub/...`. Nothing is published
+  under `connections/`.
+- **Last will (`src/publisher.js`):** the will is registered only when a
+  `hub` is configured, with QoS 1 and retain. It is refreshed in the
+  `reconnect` handler. mqtt.js 5.17 emits `reconnect` before `connect()`
+  builds the CONNECT packet from `this.options.will`
+  (`node_modules/mqtt/build/lib/client.js` ~466-499 and 1041-1043), so the
+  refresh takes effect. `online` is published on every `connect`.
+- **Heartbeat:** the `hub` inventory is added only when a hub is configured.
+  Gateways without a configured value are `null`.
+- **ADR-002:** no warning or error limit fields appear in the schema,
+  payloads or logs.
+- **`count` claim:** verified in `node_modules/ping/lib/builder/linux.js`.
+  Only `min_reply` maps to `-c`, and `count` is not a recognised key. The
+  existing `icmp` check therefore always sends one ping, which is a
+  pre-existing bug on `main`. That code is unchanged by this commit.
+- **Behavior with no `hub` section:** the code paths are unchanged at code
+  level:
+  - The will and `online` status are gated on `config.hub`.
+  - The checks scheduler is skipped only when `checks` is empty, which was
+    invalid on `main`.
+  - The heartbeat adds `hub` only when one is configured.
+
+  The one exception is the `serverStarted` timing (finding m1).
+
+### Validation performed (by this reviewer)
+
+All runs used Node v26.14.0 from scratch directories under
+`/tmp/claude-1000/s/556175318610/scratchpad/qa/`, with their own `.env` and
+`checks.json`.
+
+1. **Hub-only config, no `checks` key, local broker 1883.** Two spokes:
+   - spokeA (VPN): an icmp gateway, an open tcp target, a closed tcp target,
+     and a TEST-NET icmp target.
+   - spokeB (direct, no gateway): an unresolvable icmp target, an
+     unresolvable tcp target, and a VPN target with no gateway.
+
+   Default baseline. Subscribed to `qaproj/#` and `connections/#`. Results:
+   - The startup warning was printed and the hub started.
+   - All 9 result topics, the status and the heartbeat matched the
+     contract. Nothing appeared under `connections/`.
+   - The baseline sent 4 real pings and reported min/max/avg/stddev.
+   - Unreachable targets returned `available:false`, null latencies,
+     `packetLoss:100` and `error:null`.
+   - The unresolvable icmp host returned `packetLoss:null` and
+     `error:"ping: ...: Name or service not known"`.
+   - spokeB results had `gateway:null`.
+   - SIGTERM (from `timeout`) caused the broker to publish a retained
+     `offline` will.
+2. **Invalid config matrix:** 52 invalid cases covering every table rule
+   plus edge cases (`hub:null`, array hub, string port/refresh, gateway
+   `id`/array, `count` on tcp, `timeout` on icmp, empty/`/`/`+`/`#`/space
+   IDs). Every case exited 1 before `[MQTT] Connecting`, with field-path
+   messages. 5 valid cases started normally, including a
+   connectionTests-only config without a `checks` key and `gateway:null`.
+3. **Private mosquitto (port 18831):**
+   - The startup tick was followed by a scheduled tick. All 9 results
+     carried `tickAt:"…T00:32:00.000Z"`.
+   - After a broker restart the hub reconnected and published `online` with
+     a new `connectedAt`.
+   - A `kill -9` then produced the `offline` will carrying that new
+     `connectedAt`.
+4. **TCP timing under concurrency:**
+   - Run alone, `tcpProbe` to localhost measured 0-2 ms.
+   - Run alongside 12 concurrent ping spawns, it measured 1-3 ms.
+   - The startup tick measured 16 ms.
+
+   See recommendation r2.
+
+All processes I started were stopped. Retained `qaproj/#` messages I
+created on the local broker were cleared, and 0 remain.
+
+### Not verified by this reviewer
+
+- **No-hub regression:** this rests on code inspection plus the
+  implementer's recorded run. I did not do a side-by-side runtime
+  comparison.
+- **ICMP not permitted:** this host allows ICMP. The code path is the same as
+  the verified DNS-failure path.
+- **All baseline targets unreachable:** checked by code reading only; the
+  implementer recorded it.
+- **Tick-overlap skip:** not triggered at runtime; checked by code reading.
+- **SQLite rows:** row contents were not inspected directly.
+- **Old-session will vs. session takeover:** delivery order when a half-open
+  connection is taken over by a reconnect was not tested.
+- **`MQTTPingTrackerAPI`:** not tested against the new heartbeat field.
+
+### Findings
+
+- **m1. Minor (contract: existing heartbeat fields unchanged).**
+  - Where: `src/index.js:12` and `src/heartbeat.js` (`serverStarted`).
+  - Evidence: the value is now taken before the broker connects. On `main`
+    it was taken after connect, when `createHeartbeat` ran. With a slow
+    broker it can be up to ~30 s earlier.
+  - Assessment: this is a semantic shift, not a format change. It is
+    probably acceptable, but the human should confirm.
+- **m2. Minor (risk to robustness).**
+  - Where: `src/hub/runner.js:79-110`.
+  - Evidence: `emit()` (store.record at :66 and publish) runs inside the
+    tick's single try/catch. If SQLite throws (disk full, locked database),
+    the remaining results for that tick are neither recorded nor published.
+  - Expected: one failure should not suppress the other results.
+  - Suggested fix: wrap each `emit` in its own try/catch.
+- **m3. Minor (risk / contract ambiguity).**
+  - Where: `src/hub/runner.js:118`.
+  - Evidence: for `refreshMinutes >= 60`, `*/N * * * *` fires only at
+    minute 0, so hourly. I confirmed this with node-cron `getNextRun()` for
+    60, 61 and 90. The payload still advertises the configured
+    `refreshMinutes`.
+  - Context: this matches the existing scheduler, which the contract cites,
+    and the contract sets no upper bound.
+  - Suggested fix: cap `refreshMinutes` in validation, or document the
+    behavior.
+- **m4. Minor (consistency; possible human decision).**
+  - Where: `src/checks/ping.js:119` (`tcpProbe`) and `:95`
+    (`PING_ERROR_RE`).
+  - Evidence: a DNS failure on an icmp target is reported as an error
+    (`packetLoss:null`, `error` set). The same failure on a tcp target is
+    reported as plain unreachable (`packetLoss:100`, `error:null`).
+  - Note: both readings are defensible under the contract, but consumers
+    will see different shapes for the same failure.
+
+### Assessment of the implementer's stated deviations
+
+- **Ping stderr detection (including DNS):** acceptable. It matches the
+  intent of the "probe throws" row. The ping library forces `LANG=C`, so the
+  English regex is reliable. See m4 for the tcp inconsistency.
+- **`connectedAt` = connection attempt start:** acceptable. The online status
+  and the will for one session always share the value. Verified.
+- **No shutdown handler:** acceptable. SIGTERM and SIGKILL both produced the
+  will (verified). No code path sends DISCONNECT.
+- **Startup tick `tickAt` = actual start:** acceptable. Its scheduled start
+  is "now".
+- **Baseline `checkedAt` = earliest:** acceptable.
+
+### Regression and security assessment
+
+- **Regressions:** none found by code inspection, apart from m1.
+- **Topic injection:** IDs are regex-restricted.
+- **Unbounded growth:** history growth is the known, accepted risk.
+- **Crash risk:** probe exceptions are caught. Startup with an unreachable
+  broker behaves as before.
+
+### Recommendations (non-blocking)
+
+- **r1.** Reject unknown keys in the `hub` section, or at least
+  `warn*`/`error*` keys. Today `warnMs` is silently accepted and ignored. That
+  is ADR-002 compliant, but it could mislead operators.
+- **r2.** Measure TCP connect time with `performance.now()`. It is
+  integer-ms `Date.now()` today. Also consider starting TCP probes before
+  spawning ping processes: startup-tick contention inflated one localhost
+  reading to 16 ms.
+- **r3.** Reject `host` values starting with `-`. They are passed to `ping`
+  as an argument, which allows option injection. Config is trusted, so the
+  risk is low.
+- **r4.** Track the pre-existing `icmp` check `count` bug (always one ping)
+  as a separate task.
+
+### Human decisions required
+
+None are blocking. Optionally confirm m1 (`serverStarted` timing) and m4
+(tcp DNS failure shape).
+
+Recommended next transition: human acceptance to `completed/`, optionally
+after addressing m2 and m3.
 

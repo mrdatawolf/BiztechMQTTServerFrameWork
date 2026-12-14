@@ -70,7 +70,7 @@ these topics and payloads.
 
 | Field | Required | Rules |
 |---|---|---|
-| `hub.refreshMinutes` | no | Whole number of at least 1. Default `1`. |
+| `hub.refreshMinutes` | no | Whole number from 1 to 59. Default `1`. *(Amended 2026-12-11: upper limit added, QA finding m3.)* |
 | `hub.baseline` | no | If omitted, two ICMP targets are used: `cloudflare` (`1.1.1.1`) and `google` (`8.8.8.8`). |
 | `hub.baseline.targets` | yes, if `baseline` is given | At least one target. |
 | `hub.spokes` | yes | At least one spoke. |
@@ -183,6 +183,7 @@ appear in MQTT topics, so `/`, `+`, `#` and spaces are not allowed.
 |---|---|
 | Invalid `hub` config | Exit non-zero before connecting to the broker. The error names the field path and the rule, for example `hub.spokes[2].targets[0].port: required for tcp`. |
 | Target unreachable | `available: false`. All latency fields are `null`. `packetLoss: 100`. `error: null`. Published normally. |
+| Hostname cannot be resolved (icmp or tcp) | `available: false`. Latency fields are `null`. `packetLoss: null`. `error` holds the message. Published normally. *(Amended 2026-12-11: QA finding m4, so both probe types report this the same way.)* |
 | Probe throws (for example, ICMP not permitted) | `available: false`. Latency fields are `null`. `packetLoss: null`. `error` holds the message. Published normally. Other probes are not affected. |
 | The ping library returns `'unknown'` for a value | That field is `null`. |
 | Broker unreachable | Results are still recorded in SQLite. Publishing is skipped with the existing `Not connected` warning, and nothing is held to send later. The broker publishes the last will. |
